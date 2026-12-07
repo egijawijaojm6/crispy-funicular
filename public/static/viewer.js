@@ -274,6 +274,13 @@ async function submit() {
     if (res.id) {
       state.mine.add(res.id);
       saveMine();
+      // リアルタイム配信のほうが POST の応答より先に届くことがあるので、表示済みなら描き直す
+      const m = state.messages.get(res.id);
+      const el = m && els.feed.querySelector(`[data-id="${CSS.escape(res.id)}"]`);
+      if (el) {
+        el.replaceWith(messageEl(m));
+        scrollToBottom();
+      }
     }
     if (res.status === 'approved') toast('送信しました');
     else toast('送信しました。配信者が確認してから表示されます', { ms: 4500 });

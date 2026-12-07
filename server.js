@@ -1,6 +1,20 @@
 #!/usr/bin/env node
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+
+// .env があれば読み込む（すでに設定されている環境変数が優先）。Node.js 20.12 以降
+const envFile = path.join(__dirname, '.env');
+if (typeof process.loadEnvFile === 'function' && fs.existsSync(envFile)) {
+  try {
+    process.loadEnvFile(envFile);
+  } catch (err) {
+    console.error(`.env の読み込みに失敗しました: ${err.message}`);
+    process.exit(1);
+  }
+}
+
 const { loadConfig } = require('./src/config');
 const { createApp } = require('./src/app');
 const { createRelays } = require('./src/relay');

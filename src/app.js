@@ -310,7 +310,9 @@ async function createApp(config, { logger = console, createRelays } = {}) {
 
   function publish(msg) {
     bumpPublic('message', { message: publicMessage(msg) });
-    if (relays) {
+    // 一度転送したものは、非表示 → 再表示しても二重に転送しない
+    if (relays && !msg.relayed) {
+      msg.relayed = true;
       try {
         relays.onPublished(msg);
       } catch (err) {

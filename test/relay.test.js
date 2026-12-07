@@ -154,6 +154,12 @@ test('Twitch: credentials → OAuth → target → relay approved messages', asy
   await request(base, 'POST', '/api/admin/action', { headers: { Cookie: cookie }, json: { type: 'approve', id: held.json.id } });
   await waitFor(() => fetchImpl.callsTo(TW.chat).length === 2);
 
+  // 非表示 → 再表示しても二重には転送しない
+  await request(base, 'POST', '/api/admin/action', { headers: { Cookie: cookie }, json: { type: 'hide', id: held.json.id } });
+  await request(base, 'POST', '/api/admin/action', { headers: { Cookie: cookie }, json: { type: 'approve', id: held.json.id } });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(fetchImpl.callsTo(TW.chat).length, 2, 're-approved message is not relayed twice');
+
   // Twitch が表示しなかった（AutoMod など）
   routes[TW.chat] = () => ({ body: { data: [{ message_id: '', is_sent: false, drop_reason: { code: 'automod_held', message: 'Your message is being checked by mods' } }] } });
   await request(base, 'POST', '/api/post', { headers: asViewer('10.20.0.4'), json: { text: 'dropped' } });

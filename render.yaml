@@ -1,0 +1,22 @@
+# Render の Blueprint（New → Blueprint でこのリポジトリを選ぶと作成されます）
+# 注意: 無料プランは 15 分アクセスがないと休止し、休止・再起動のたびに設定（NGワードなど）が初期化されます。
+services:
+  - type: web
+    name: stream-anon-chat
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Render は Cloudflare 経由で届くため、視聴者の IP は CF-Connecting-IP から取る
+      - key: TRUST_PROXY
+        value: cloudflare
+      # 管理画面のパスワード（作成時に入力を求められます）
+      - key: ADMIN_PASSWORD
+        sync: false
+      # 匿名IDやBANの判定に使う秘密鍵。再起動しても変わらないよう環境変数で固定する
+      - key: SECRET
+        generateValue: true
