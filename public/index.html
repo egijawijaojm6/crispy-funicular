@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="robots" content="noindex" />
+    <title>匿名チャット</title>
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/base.css" />
+    <link rel="stylesheet" href="/static/viewer.css" />
+    <script type="module" src="/static/viewer.js"></script>
+  </head>
+  <body class="viewer">
+    <div class="v-app">
+      <header class="v-header">
+        <div class="v-header-main">
+          <h1 id="title" class="v-title">匿名チャット</h1>
+          <span id="status-pill" class="pill">接続中…</span>
+        </div>
+        <p id="description" class="v-desc"></p>
+        <details id="rules-box" class="v-rules" hidden>
+          <summary>ルールと注意事項</summary>
+          <div id="rules" class="v-rules-body"></div>
+        </details>
+      </header>
+
+      <main id="feed-wrap" class="v-feed-wrap">
+        <ol id="feed" class="v-feed" aria-live="polite" aria-label="メッセージ一覧"></ol>
+        <p id="feed-empty" class="v-empty">まだメッセージはありません。最初のひとことをどうぞ！</p>
+        <button id="jump" type="button" class="v-jump" hidden>新着メッセージ ↓</button>
+      </main>
+
+      <form id="composer" class="v-composer" autocomplete="off" novalidate>
+        <div id="closed-banner" class="v-banner" hidden>現在、投稿の受付を停止しています</div>
+        <div id="mode-banner" class="v-banner is-info" hidden>承認制：配信者が確認してから表示されます</div>
+        <input id="name" class="input v-name" type="text" maxlength="20" placeholder="名前（省略すると匿名）" aria-label="名前" hidden />
+        <div class="v-row">
+          <textarea id="text" class="textarea v-text" rows="1" maxlength="600" placeholder="匿名でメッセージを送る" aria-label="メッセージ" enterkeyhint="send"></textarea>
+          <button id="send" class="btn btn-primary v-send" type="submit">送信</button>
+        </div>
+        <div class="v-meta">
+          <span id="hint" class="v-hint">Enter で送信 / Shift+Enter で改行なし</span>
+          <span id="counter" class="v-counter">0 / 150</span>
+        </div>
+        <label class="hp" aria-hidden="true">website<input id="website" name="website" type="text" tabindex="-1" autocomplete="off" /></label>
+      </form>
+
+      <footer class="v-footer">
+        送信者の名前やアカウントは記録されません。荒らし対策のため、IPアドレスから作った元に戻せない識別子と端末ごとのランダムなクッキーを使います（IPアドレス自体は保存しません）。
+      </footer>
+    </div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

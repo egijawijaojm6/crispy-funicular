@@ -1,0 +1,234 @@
+/* OBS のブラウザソース用。背景は透過。サイズや見た目は URL パラメータで変える（overlay.js 参照） */
+:root {
+  --size: 28px;
+  --font: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Yu Gothic UI', 'Yu Gothic', Meiryo, system-ui, sans-serif;
+  --weight: 700;
+  --gap: 0.4em;
+  --pad: 24px;
+  --bubble-bg: rgba(16, 18, 28, 0.78);
+  --bubble-fg: #ffffff;
+  --label: #b9b2ff;
+  --accent: #8576ff;
+  --spot-bg: rgba(16, 18, 28, 0.88);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  font-family: var(--font);
+  font-weight: var(--weight);
+  font-size: var(--size);
+  line-height: 1.45;
+  color: var(--bubble-fg);
+  -webkit-font-smoothing: antialiased;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---------- フィード ---------- */
+
+.ov-feed {
+  position: absolute;
+  left: var(--pad);
+  right: var(--pad);
+  bottom: var(--pad);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--gap);
+}
+
+.ov.pos-top .ov-feed {
+  top: var(--pad);
+  bottom: auto;
+}
+
+.ov.align-right .ov-feed {
+  align-items: flex-end;
+}
+
+.ov.align-center .ov-feed {
+  align-items: center;
+}
+
+.ov-item {
+  max-width: 100%;
+  padding: 0.32em 0.7em 0.38em;
+  border-radius: 0.6em;
+  background: var(--bubble-bg);
+  overflow-wrap: anywhere;
+  animation: ov-in 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  transform-origin: left center;
+}
+
+.ov.align-right .ov-item {
+  transform-origin: right center;
+}
+
+.ov-item.is-leaving {
+  animation: ov-out 0.4s ease-in both;
+}
+
+.ov-name {
+  display: block;
+  font-size: 0.62em;
+  line-height: 1.3;
+  color: var(--label);
+  letter-spacing: 0.02em;
+}
+
+.ov-id {
+  margin-left: 0.5em;
+  opacity: 0.75;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.ov-text {
+  display: block;
+}
+
+@keyframes ov-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.6em) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ov-out {
+  to {
+    opacity: 0;
+    transform: translateY(-0.3em);
+  }
+}
+
+/* ---------- 大きく表示（スポットライト） ---------- */
+
+.ov-spot {
+  position: absolute;
+  left: var(--pad);
+  right: var(--pad);
+  top: var(--pad);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.ov.sp-center .ov-spot {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.ov.sp-bottom .ov-spot {
+  top: auto;
+  bottom: var(--pad);
+}
+
+.ov-spot.is-show {
+  visibility: visible;
+}
+
+.ov-spot-card {
+  max-width: min(100%, 26em);
+  padding: 0.7em 1.1em 0.85em;
+  border-radius: 0.7em;
+  background: var(--spot-bg);
+  border: 0.08em solid var(--accent);
+  box-shadow: 0 0.3em 1.2em rgba(0, 0, 0, 0.35);
+  font-size: 1.25em;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  transform: translateY(-0.4em) scale(0.97);
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.ov-spot.is-show .ov-spot-card {
+  opacity: 1;
+  transform: none;
+}
+
+.ov-spot-card.is-long {
+  font-size: 1em;
+}
+
+.ov-spot-card.is-very-long {
+  font-size: 0.85em;
+}
+
+.ov-spot-label {
+  font-size: 0.55em;
+  color: var(--label);
+  margin-bottom: 0.15em;
+}
+
+/* ---------- テーマ ---------- */
+
+/* 縁取り文字（背景なし） */
+.ov.theme-outline .ov-item,
+.ov.theme-outline .ov-spot-card {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding-left: 0;
+  padding-right: 0;
+  text-shadow:
+    0 0 0.08em #000,
+    0.06em 0.06em 0 #000,
+    -0.06em 0.06em 0 #000,
+    0.06em -0.06em 0 #000,
+    -0.06em -0.06em 0 #000,
+    0.06em 0 0 #000,
+    -0.06em 0 0 #000,
+    0 0.06em 0 #000,
+    0 -0.06em 0 #000;
+}
+
+.ov.theme-outline .ov-name,
+.ov.theme-outline .ov-spot-label {
+  color: #e2ddff;
+}
+
+/* 白い吹き出し */
+.ov.theme-light {
+  --bubble-bg: rgba(255, 255, 255, 0.94);
+  --bubble-fg: #1b1d22;
+  --label: #5b4de6;
+  --spot-bg: rgba(255, 255, 255, 0.97);
+}
+
+/* ---------- デバッグ ---------- */
+
+.ov-debug {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font: 12px/1.4 ui-monospace, Consolas, monospace;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ov-item,
+  .ov-item.is-leaving {
+    animation-duration: 0.01ms;
+  }
+}

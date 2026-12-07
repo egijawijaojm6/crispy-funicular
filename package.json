@@ -1,0 +1,15 @@
+{
+  "name": "stream-anon-chat",
+  "version": "1.0.0",
+  "description": "配信（Twitch / YouTube Live）向けの匿名チャット。視聴者はURLから匿名投稿、配信者は管理画面でモデレーションし、OBSのブラウザソースで画面に表示できます。",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test --test-concurrency=1 --test-timeout=20000 test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

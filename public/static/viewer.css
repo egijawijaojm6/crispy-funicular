@@ -1,0 +1,289 @@
+.viewer {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.v-app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  max-width: 720px;
+  margin: 0 auto;
+  background: var(--bg);
+}
+
+.v-header {
+  flex: none;
+  padding: calc(14px + env(safe-area-inset-top)) 16px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+
+.v-header-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.v-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.v-desc {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.v-desc:empty {
+  display: none;
+}
+
+.v-rules {
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.v-rules summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 700;
+  width: fit-content;
+}
+
+.v-rules-body {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--card-2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.v-feed-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 12px 4px;
+}
+
+.v-feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v-msg {
+  padding: 9px 13px 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  animation: v-in 0.22s ease-out;
+}
+
+.v-msg.is-mine {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.v-msg.is-spotlight {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn-soft) 60%, var(--card));
+}
+
+@keyframes v-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.v-msg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.v-msg-name {
+  font-weight: 700;
+  color: var(--fg);
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.v-msg-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.v-badge {
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.v-badge.is-spotlight {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.v-msg-text {
+  margin-top: 2px;
+  font-size: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.v-empty {
+  margin: 32px 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.v-jump {
+  position: sticky;
+  bottom: 8px;
+  display: block;
+  margin: 8px auto 0;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: var(--shadow);
+}
+
+.v-composer {
+  position: relative;
+  flex: none;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
+
+.v-banner {
+  margin-bottom: 8px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.v-banner.is-info {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.v-name {
+  margin-bottom: 8px;
+  max-width: 260px;
+}
+
+.v-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.v-text {
+  flex: 1;
+  min-height: 44px;
+  max-height: 160px;
+  resize: none;
+  font-size: 16px; /* iOS でフォーカス時にズームさせない */
+}
+
+.v-send {
+  flex: none;
+  min-width: 76px;
+  min-height: 44px;
+}
+
+.v-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.v-counter.is-over {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.v-footer {
+  flex: none;
+  padding: 6px 16px calc(8px + env(safe-area-inset-bottom));
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  background: var(--card);
+}
+
+/* タイムライン非表示モード：投稿フォームだけの質問箱スタイル */
+.viewer.no-feed .v-feed-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewer.no-feed .v-feed,
+.viewer.no-feed .v-empty,
+.viewer.no-feed .v-jump {
+  display: none !important;
+}
+
+.v-feed-off {
+  max-width: 420px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+@media (min-width: 760px) {
+  .v-app {
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+  }
+}
+
+@media (hover: hover) {
+  .v-hint {
+    display: inline;
+  }
+}
+
+@media (hover: none) {
+  .v-hint {
+    visibility: hidden;
+  }
+}

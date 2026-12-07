@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>匿名チャット オーバーレイ</title>
+    <link rel="stylesheet" href="/static/overlay.css" />
+    <script type="module" src="/static/overlay.js"></script>
+  </head>
+  <body class="ov">
+    <section id="spotlight" class="ov-spot" aria-live="polite">
+      <div class="ov-spot-card">
+        <div class="ov-spot-label"></div>
+        <div class="ov-spot-text"></div>
+      </div>
+    </section>
+    <ol id="feed" class="ov-feed" aria-live="polite"></ol>
+    <div id="debug" class="ov-debug" hidden></div>
+  </body>
+</html>
