@@ -14,7 +14,7 @@ services:
       # Render は Cloudflare 経由で届くため、視聴者の IP は CF-Connecting-IP から取る
       - key: TRUST_PROXY
         value: cloudflare
-      # 管理画面のパスワード（作成時に入力を求められます）
+      # 管理画面のパスワード（作成時に入力を求められます）。Render では ADMIN_ACCESS=local を使えないので、長く推測されにくいものにする
       - key: ADMIN_PASSWORD
         sync: false
       # 匿名IDやBANの判定に使う秘密鍵。再起動しても変わらないよう環境変数で固定する

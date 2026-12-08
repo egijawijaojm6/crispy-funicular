@@ -13,6 +13,9 @@ const PUBLIC_HISTORY = 100;
 const ADMIN_HISTORY = 500;
 const CID_COOKIE = 'ac_cid';
 const SESSION_COOKIE = 'ac_admin';
+// 以前ログインに成功したブラウザの目印（ログイン試行の全体の制限を受けないようにするため）
+const DEVICE_COOKIE = 'ac_dev';
+const DEVICE_COOKIE_MAX_AGE_SEC = 400 * 24 * 3600;
 const MAX_NAME_LENGTH = 20;
 const DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
 const BAN_DURATIONS = { '10m': 10 * 60 * 1000, '1h': 60 * 60 * 1000, '24h': 24 * 60 * 60 * 1000, '7d': 7 * 24 * 60 * 60 * 1000, perm: null };
@@ -79,8 +82,12 @@ async function createApp(config, { logger = console, createRelays } = {}) {
   const warnings = new Map(); // key → message
 
   const bootId = randomId(6); // 起動ごとに変わる（再起動で連番が振り直されたことをクライアントが知るため）
-  let pubV = 1; // 公開状態のバージョン（ポーリングの差分判定用）
-  let adminV = 1;
+  // 公開状態・管理状態のバージョン（ポーリングの差分判定用）。
+  // 起動時刻（ミリ秒）から始めて、再起動前の古い v がたまたま新しい v と一致し「変化なし」と答えてしまうのを防ぐ
+  // （増える頻度は平均すれば 1 ミリ秒に 1 回よりずっと少ないので、前回の起動の値が今回の開始値に届くことはない）
+  const bootV = Date.now();
+  let pubV = bootV;
+  let adminV = bootV;
   let publicSnapshotCache = null;
 
   if (passwordGenerated) {
@@ -122,7 +129,7 @@ async function createApp(config, { logger = console, createRelays } = {}) {
     if (!viaProxy && (cf || xff.length) && isPrivateOrLoopback(remote) && !warnings.has('proxy')) {
       warnings.set(
         'proxy',
-        'プロキシ経由のアクセスを検出しましたが、TRUST_PROXY の設定により視聴者のIPを判別できていません。この状態では全員が同一人物とみなされ、スローモードやBANが全員に効いてしまいます。README の「公開方法」を見て TRUST_PROXY を設定してください。',
+        'プロキシ経由のアクセスを検出しましたが、TRUST_PROXY の設定により視聴者のIPを判別できていません。この状態では全員が同一人物とみなされ、スローモードやBANが全員に効いてしまいます。README の「視聴者に公開する」と「TRUST_PROXY について」を見て TRUST_PROXY を設定してください。',
       );
       logger.warn('[warn] プロキシヘッダを検出しましたが信頼していません。TRUST_PROXY を確認してください。');
     }
@@ -272,12 +279,16 @@ async function createApp(config, { logger = console, createRelays } = {}) {
 
   function adminSnapshot() {
     const banKeys = activeBanKeys();
+    const messages = store.messages.slice(-ADMIN_HISTORY);
+    const spot = store.getSpotlight();
+    // 大きく表示中のメッセージが古くて履歴の範囲外でも、管理画面から解除できるように含める
+    if (spot && !messages.includes(spot)) messages.unshift(spot);
     return {
       v: adminV,
       boot: bootId,
       settings: store.settings,
-      messages: store.messages.slice(-ADMIN_HISTORY).map((m) => adminMessage(m, banKeys)),
-      spotlightId: store.getSpotlight() ? store.spotlightId : null,
+      messages: messages.map((m) => adminMessage(m, banKeys)),
+      spotlightId: spot ? spot.id : null,
       bans: store.bans.map(adminBan),
       stats: stats(),
       envPublicUrl: config.publicUrl,
@@ -310,9 +321,9 @@ async function createApp(config, { logger = console, createRelays } = {}) {
 
   function publish(msg) {
     bumpPublic('message', { message: publicMessage(msg) });
-    // 一度転送したものは、非表示 → 再表示しても二重に転送しない
-    if (relays && !msg.relayed) {
-      msg.relayed = true;
+    // 非表示 → 再表示で二重に転送しないための記録は、転送先ごと（BaseRelay）に持つ
+    // （転送待ちの間に非表示にされて送らなかったものは、再表示したときに転送できるように）
+    if (relays) {
       try {
         relays.onPublished(msg);
       } catch (err) {
@@ -382,14 +393,14 @@ async function createApp(config, { logger = console, createRelays } = {}) {
       if (charLength(name) > MAX_NAME_LENGTH) throw new HttpError(400, 'name_too_long', `名前は${MAX_NAME_LENGTH}文字以内にしてください`);
     }
 
-    const g = limits.global.take('all', 1, now);
-    if (!g.ok) throw new HttpError(503, 'busy', '混み合っています。少し待ってから送信してください', { retryAfter: Math.ceil(g.retryAfterMs / 1000) });
+    // 1人ごとの制限（スローモード・連投・重複）と BAN を先に確かめ、通ったものだけがサーバー全体の枠を使う。
+    // 弾かれる投稿や BAN 中の人の投稿で全体の枠を使い切られ、ほかの視聴者が投稿できなくなるのを防ぐため。
     const slowRemaining = limits.slow.remainingMs(ci.ipKey, s.slowMode * 1000, now);
     if (slowRemaining > 0) {
       const sec = Math.ceil(slowRemaining / 1000);
       throw new HttpError(429, 'slow_mode', `あと${sec}秒待ってから送信してください`, { retryAfter: sec });
     }
-    const b = limits.burst.take(ci.ipKey, 1, now);
+    const b = limits.burst.check(ci.ipKey, 1, now);
     if (!b.ok) {
       const sec = Math.ceil(b.retryAfterMs / 1000);
       throw new HttpError(429, 'rate_limited', `送信が多すぎます。あと${sec}秒待ってください`, { retryAfter: sec });
@@ -397,14 +408,21 @@ async function createApp(config, { logger = console, createRelays } = {}) {
     const norm = normalizeForMatch(text) || text;
     const recent = (recentTexts.get(ci.ipKey) || []).filter((r) => now - r.at < DUPLICATE_WINDOW_MS);
     if (recent.some((r) => r.norm === norm)) throw new HttpError(409, 'duplicate', '同じ内容を続けて送信することはできません');
+
+    const cidKey = hmac(store.secret, 'cid|' + cid).slice(0, 24);
+    const ban = store.findBan(ci.ipKey, cidKey, now);
+    if (!ban) {
+      // 混雑で断るときは 1人ごとの記録を残さない（少し待てば同じ内容で送り直せるように）
+      const g = limits.global.take('all', 1, now);
+      if (!g.ok) throw new HttpError(503, 'busy', '混み合っています。少し待ってから送信してください', { retryAfter: Math.ceil(g.retryAfterMs / 1000) });
+    }
+    limits.burst.take(ci.ipKey, 1, now);
     recent.push({ norm, at: now });
     recentTexts.delete(ci.ipKey);
     recentTexts.set(ci.ipKey, recent.slice(-5));
     limits.slow.mark(ci.ipKey, now);
 
-    const cidKey = hmac(store.secret, 'cid|' + cid).slice(0, 24);
     const authorId = hmac(store.secret, `id|${dateKey(config.idTimeZone, now)}|${ci.ipKey}`).slice(0, 8);
-    const ban = store.findBan(ci.ipKey, cidKey, now);
     let flags = inspectContent([text, name], { ngMatcher: store.ngMatcher, blockUrls: s.blockUrls });
     let status;
     if (ban) {
@@ -416,7 +434,13 @@ async function createApp(config, { logger = console, createRelays } = {}) {
       status = s.mode === 'manual' ? 'pending' : 'approved';
     }
 
+    const hadSpotlight = store.spotlightId != null;
     const msg = store.addMessage({ text, name, status, flags, authorId, ipKey: ci.ipKey, cidKey, now });
+    if (hadSpotlight && store.spotlightId == null) {
+      // 大きく表示中のメッセージが古くなって消えた（保存件数の上限）。画面からも外す
+      bumpPublic('spotlight', { message: null });
+      bumpAdmin('spotlight', { spotlightId: null });
+    }
     bumpAdmin('message', { message: adminMessage(msg) });
     if (msg.status === 'approved') publish(msg);
 
@@ -479,12 +503,46 @@ async function createApp(config, { logger = console, createRelays } = {}) {
     if (!isAdmin(req)) throw new HttpError(401, 'unauthorized', 'ログインしてください');
   }
 
+  function deviceMac(nonce) {
+    return hmac(store.secret, 'admin-device|' + nonce);
+  }
+
+  /** 以前この管理画面にログインできたブラウザか（ac_dev クッキーの署名を確かめる。偽物・壊れたものは「知らない端末」） */
+  function isKnownAdminDevice(req) {
+    const v = parseCookies(req)[DEVICE_COOKIE];
+    if (typeof v !== 'string' || v.length > 200) return false;
+    const i = v.indexOf('.');
+    if (i < 0) return false;
+    const nonce = v.slice(0, i);
+    const mac = v.slice(i + 1);
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(nonce) || !mac) return false;
+    return safeEqual(mac, deviceMac(nonce));
+  }
+
+  function setAdminDeviceCookie(req, res) {
+    const nonce = randomId(18);
+    appendSetCookie(
+      res,
+      serializeCookie(DEVICE_COOKIE, `${nonce}.${deviceMac(nonce)}`, {
+        maxAge: DEVICE_COOKIE_MAX_AGE_SEC,
+        sameSite: 'Strict',
+        httpOnly: true,
+        secure: cookieSecure(req),
+        path: '/api/admin',
+      }),
+    );
+  }
+
   async function adminLogin(req, res) {
     checkAdminAccess(req);
     const ci = clientInfo(req);
     const body = await readJson(req, 4 * 1024);
-    const g = limits.loginGlobal.check('all');
+    // 接続元ごとの制限は全員に効かせる
     const l = limits.login.check(ci.ipKey);
+    // 全体の失敗回数による制限（多数の IP からの総当たり対策）は、このPCから直接の接続と、
+    // 以前ログインに成功したブラウザ（ac_dev クッキー）以外に効かせる。攻撃中でも配信者が締め出されないように
+    const exempt = isDirectLocal(req) || isKnownAdminDevice(req);
+    const g = exempt ? { ok: true, retryAfterMs: 0 } : limits.loginGlobal.check('all');
     if (!g.ok || !l.ok) {
       const sec = Math.ceil(Math.max(g.retryAfterMs, l.retryAfterMs) / 1000);
       throw new HttpError(429, 'rate_limited', `ログインの試行が多すぎます。${sec}秒ほど待ってください`, { retryAfter: sec });
@@ -498,6 +556,8 @@ async function createApp(config, { logger = console, createRelays } = {}) {
     }
     const { token, maxAgeSec } = store.createSession(pwFingerprint);
     appendSetCookie(res, serializeCookie(SESSION_COOKIE, token, { maxAge: maxAgeSec, sameSite: 'Strict', httpOnly: true, secure: cookieSecure(req) }));
+    // ログアウトしても消さない（次回のログインで全体の制限を受けないように）
+    setAdminDeviceCookie(req, res);
     sendJson(res, 200, { ok: true });
   }
 
@@ -576,11 +636,10 @@ async function createApp(config, { logger = console, createRelays } = {}) {
         return sendJson(res, 200, { ok: true });
       }
       case 'unspotlight': {
-        const r = store.setSpotlight(null);
-        if (r.changed) {
-          bumpPublic('spotlight', { message: null });
-          bumpAdmin('spotlight', { spotlightId: null });
-        }
+        store.setSpotlight(null);
+        // 変化がなくても配る（通知を取りこぼして表示が残っている画面も消えるように）
+        bumpPublic('spotlight', { message: null });
+        bumpAdmin('spotlight', { spotlightId: null });
         return sendJson(res, 200, { ok: true });
       }
       case 'ban': {
@@ -723,8 +782,7 @@ async function createApp(config, { logger = console, createRelays } = {}) {
   // ---------- 定期処理 ----------
 
   let lastStatsJson = '';
-  const maintenance = setInterval(() => {
-    const now = Date.now();
+  function maintain(now = Date.now()) {
     for (const b of Object.values(limits)) {
       if (b instanceof Cooldown) b.sweep(3600 * 1000, now);
       else b.sweep(now);
@@ -740,9 +798,11 @@ async function createApp(config, { logger = console, createRelays } = {}) {
     const json = JSON.stringify(st);
     if (json !== lastStatsJson) {
       lastStatsJson = json;
-      adminHub.broadcast('stats', { stats: st });
+      // バージョンも進める（ポーリング中の管理画面にも接続数や警告の変化が届くように）
+      bumpAdmin('stats', { stats: st });
     }
-  }, 5000);
+  }
+  const maintenance = setInterval(() => maintain(), 5000);
   maintenance.unref?.();
 
   function listen(port = config.port, host = config.host) {
@@ -774,7 +834,7 @@ async function createApp(config, { logger = console, createRelays } = {}) {
     adminPassword,
     passwordGenerated,
     relays,
-    _internals: { publicHub, adminHub, limits, warnings, clientInfo },
+    _internals: { publicHub, adminHub, limits, warnings, clientInfo, maintain },
   };
 }
 

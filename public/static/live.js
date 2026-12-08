@@ -32,6 +32,8 @@ export function connectLive(opts) {
   let lastData = 0;
   let initTimer = null;
   let pollTimer = null;
+  let pollInFlight = false; // ポーリングのリクエストが返ってくるのを待っている
+  let pollAgain = false; // 待っている間に refresh() された：返ってきたらすぐもう一度取りに行く
   let watchdog = null;
   let stopped = false;
   let status = '';
@@ -122,7 +124,15 @@ export function connectLive(opts) {
 
   async function poll() {
     if (stopped) return;
+    // ポーリングは常に1本だけ。取得中に呼ばれたら新しいループを始めず、終わったあとの1回にまとめる
+    if (pollInFlight) {
+      pollAgain = true;
+      return;
+    }
+    pollInFlight = true;
+    clearTimeout(pollTimer);
     let delay = pollInterval;
+    let halt = false;
     try {
       const sep = opts.pollUrl.includes('?') ? '&' : '?';
       const res = await fetch(`${opts.pollUrl}${sep}v=${version ?? ''}&c=${clientId}`, { cache: 'no-store', credentials: 'same-origin' });
@@ -133,8 +143,9 @@ export function connectLive(opts) {
           version = d.v;
           opts.onInit(d);
         }
+      } else if (opts.onHttpError && opts.onHttpError(res) === true) {
+        halt = true;
       } else {
-        if (opts.onHttpError && opts.onHttpError(res) === true) return;
         setStatus('offline');
         const ra = Number(res.headers.get('Retry-After'));
         delay = Math.max(pollInterval, Number.isFinite(ra) && ra > 0 ? ra * 1000 : 5000);
@@ -143,7 +154,14 @@ export function connectLive(opts) {
       setStatus('offline');
       delay = Math.max(pollInterval, 5000);
     }
-    if (document.hidden) delay = Math.max(delay, 10000);
+    pollInFlight = false;
+    if (halt || stopped) return;
+    if (pollAgain) {
+      pollAgain = false;
+      delay = 0;
+    } else if (document.hidden) {
+      delay = Math.max(delay, 10000);
+    }
     pollTimer = setTimeout(poll, delay);
   }
 
@@ -168,10 +186,7 @@ export function connectLive(opts) {
     },
     /** 操作直後などに最新状態をすぐ取りに行く（ポーリング時のみ意味がある） */
     refresh() {
-      if (mode === 'poll') {
-        clearTimeout(pollTimer);
-        poll();
-      }
+      if (mode === 'poll') poll();
     },
     reconnect() {
       if (mode === 'sse') startSse();

@@ -120,7 +120,12 @@ function clearFeed() {
 
 // ---------- 大きく表示 ----------
 
+// 切り替え時、前のカードが消えきってから次を出すまでの待ち時間。
+// overlay.css の .ov-spot-card の transition（0.35s）より少し長くしておく
+const SPOT_SWITCH_MS = 380;
+
 let spotId = null;
+let spotMsg = null; // 表示中（または切り替え待ち）のメッセージ
 let spotTimer = null;
 
 function fillSpot(m) {
@@ -134,14 +139,23 @@ function fillSpot(m) {
 
 function applySpotlight(m) {
   if (!opt.spotlight) return;
-  clearTimeout(spotTimer);
   const id = m ? m.id : null;
   if (id === spotId) {
-    if (m) fillSpot(m);
+    // 同じメッセージの再通知（init の再送など）。切り替えの途中なら待ちを取り消さず、出す内容だけ新しくする
+    if (m) {
+      spotMsg = m;
+      if (!spotTimer) {
+        fillSpot(m);
+        spotEl.classList.add('is-show');
+      }
+    }
     return;
   }
+  clearTimeout(spotTimer);
+  spotTimer = null;
   const wasShown = spotEl.classList.contains('is-show');
   spotId = id;
+  spotMsg = m;
   if (!m) {
     spotEl.classList.remove('is-show');
     return;
@@ -150,9 +164,10 @@ function applySpotlight(m) {
     // 切り替え：いったん消してから表示
     spotEl.classList.remove('is-show');
     spotTimer = setTimeout(() => {
-      fillSpot(m);
+      spotTimer = null;
+      fillSpot(spotMsg);
       spotEl.classList.add('is-show');
-    }, 380);
+    }, SPOT_SWITCH_MS);
   } else {
     fillSpot(m);
     spotEl.classList.add('is-show');

@@ -96,6 +96,11 @@
   animation: v-in 0.22s ease-out;
 }
 
+/* 表示中のメッセージを内容だけ差し替えたとき（入場アニメーションはやり直さない） */
+.v-msg.is-updated {
+  animation: none;
+}
+
 .v-msg.is-mine {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }

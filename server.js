@@ -6,7 +6,13 @@ const path = require('node:path');
 
 // .env があれば読み込む（すでに設定されている環境変数が優先）。Node.js 20.12 以降
 const envFile = path.join(__dirname, '.env');
-if (typeof process.loadEnvFile === 'function' && fs.existsSync(envFile)) {
+if (fs.existsSync(envFile)) {
+  if (typeof process.loadEnvFile !== 'function') {
+    // 黙って読み飛ばすと ADMIN_ACCESS=local や ADMIN_PASSWORD が効かないまま公開されてしまうので止める
+    console.error(`.env を読み込むには Node.js 20.12 以降（おすすめは 22 以降）が必要です（現在 ${process.version}）。`);
+    console.error('https://nodejs.org/ から LTS 版をインストールし直してください。');
+    process.exit(1);
+  }
   try {
     process.loadEnvFile(envFile);
   } catch (err) {
@@ -49,7 +55,7 @@ async function main() {
   ];
   if (config.host === '127.0.0.1' || config.host === 'localhost') {
     lines.push('  ※ このPCからだけ接続できる設定です（HOST=127.0.0.1）。視聴者への公開は');
-    lines.push('    Cloudflare Tunnel などを使ってください（README「公開方法」）。');
+    lines.push('    Cloudflare Tunnel などを使ってください（README「視聴者に公開する」）。');
     lines.push('');
   }
   if (config.adminAccess === 'local') {

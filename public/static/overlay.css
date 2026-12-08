@@ -129,6 +129,8 @@ body {
   justify-content: center;
   pointer-events: none;
   visibility: hidden;
+  /* 消すときはカードのフェードアウト（下の 0.35s）が終わってから見えなくする */
+  transition: visibility 0s linear 0.35s;
 }
 
 .ov.sp-center .ov-spot {
@@ -143,6 +145,7 @@ body {
 
 .ov-spot.is-show {
   visibility: visible;
+  transition-delay: 0s;
 }
 
 .ov-spot-card {

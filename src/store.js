@@ -352,21 +352,16 @@ class Store {
     return true;
   }
 
+  /**
+   * 有効な BAN を探す。期限切れのものは無視するだけで、ここでは削除しない
+   * （削除は定期処理の pruneBans で行い、管理画面に通知する）。
+   */
   findBan(ipKey, cidKey, now = Date.now()) {
-    let expired = false;
-    let found = null;
     for (const b of this.bans) {
-      if (b.until != null && b.until <= now) {
-        expired = true;
-        continue;
-      }
-      if ((ipKey && b.ipKey === ipKey) || (cidKey && b.cidKey === cidKey)) {
-        found = b;
-        break;
-      }
+      if (b.until != null && b.until <= now) continue;
+      if ((ipKey && b.ipKey === ipKey) || (cidKey && b.cidKey === cidKey)) return b;
     }
-    if (expired) this.pruneBans(now);
-    return found;
+    return null;
   }
 
   pruneBans(now = Date.now()) {

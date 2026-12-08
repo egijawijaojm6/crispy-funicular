@@ -7,6 +7,45 @@ const HELIX = 'https://api.twitch.tv/helix';
 const SCOPE = 'user:write:chat';
 const VALIDATE_INTERVAL_MS = 60 * 60 * 1000; // Twitch の規約で 1 時間ごとの検証が必要
 
+// twitch.tv/<これ>/<チャンネル名> の形の URL（ポップアウトチャット・モデレーター画面・埋め込みなど）
+const CHANNEL_AFTER = new Set(['popout', 'moderator', 'embed', 'u', 'subs']);
+// チャンネルを表さない URL（twitch.tv/directory/... など）。次の部分もチャンネル名ではない
+const NOT_CHANNEL = new Set(['videos', 'directory', 'settings', 'p', 'search', 'wallet', 'drops', 'inventory', 'friends', 'following', 'downloads', 'turbo', 'prime', 'store', 'jobs', 'login', 'signup', 'messages', 'subscriptions', 'collections']);
+const TWITCH_URL_RE = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)*twitch\.tv(?:[/?#:]|$)/i;
+const LOGIN_RE = /^[a-z0-9_]{3,25}$/;
+
+/**
+ * チャンネル名・「@チャンネル名」・チャンネルの URL からログイン名を取り出す。読み取れなければ null。
+ * URL は twitch.tv/<名前>、twitch.tv/popout/<名前>/chat、twitch.tv/moderator/<名前>、
+ * twitch.tv/embed/<名前>/chat、dashboard.twitch.tv/u/<名前>/...、player.twitch.tv/?channel=<名前> などに対応
+ */
+function parseTwitchLogin(input) {
+  if (typeof input !== 'string') return null;
+  const s = input.trim();
+  let login;
+  if (TWITCH_URL_RE.test(s)) {
+    let u;
+    try {
+      u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    } catch {
+      return null;
+    }
+    const host = u.hostname.toLowerCase().replace(/^(?:www|m)\./, '');
+    const segs = u.pathname.split('/').filter(Boolean);
+    const first = (segs[0] || '').toLowerCase();
+    if (host === 'player.twitch.tv') login = u.searchParams.get('channel');
+    else if (host === 'dashboard.twitch.tv') login = first === 'u' ? segs[1] : null;
+    else if (host === 'twitch.tv') {
+      if (NOT_CHANNEL.has(first)) return null;
+      login = CHANNEL_AFTER.has(first) ? segs[1] : segs[0];
+    } else return null; // clips.twitch.tv などはチャンネルの URL ではない
+  } else {
+    login = s.replace(/^@/, '');
+  }
+  login = String(login || '').toLowerCase();
+  return LOGIN_RE.test(login) ? login : null;
+}
+
 /**
  * Twitch のチャットへ「ボット用アカウント」として投稿する。
  * - ボット用アカウントでアプリを認可（user:write:chat）し、そのユーザートークンで Send Chat Message を呼ぶ
@@ -93,15 +132,13 @@ class TwitchRelay extends BaseRelay {
     if (!v || !v.user_id) throw new RelayError('Twitch のトークンを確認できませんでした');
     const scopes = Array.isArray(v.scopes) ? v.scopes : [];
     if (!scopes.includes(SCOPE)) throw new RelayError(`必要な権限（${SCOPE}）が許可されませんでした`);
-    this.save({
-      auth: {
-        accessToken: tok.access_token,
-        refreshToken: tok.refresh_token,
-        expiresAt: Date.now() + (Number(v.expires_in) || 0) * 1000,
-        account: { id: String(v.user_id), login: v.login },
-        needsReauth: false,
-        validatedAt: Date.now(),
-      },
+    this.replaceAuth({
+      accessToken: tok.access_token,
+      refreshToken: tok.refresh_token,
+      expiresAt: Date.now() + (Number(v.expires_in) || 0) * 1000,
+      account: { id: String(v.user_id), login: v.login },
+      needsReauth: false,
+      validatedAt: Date.now(),
     });
     this.lastError = null;
   }
@@ -109,9 +146,12 @@ class TwitchRelay extends BaseRelay {
   async refresh() {
     const auth = this.data.auth;
     if (!auth || !auth.refreshToken) throw new RelayError('Twitch アカウントが接続されていません', { code: 'reauth', reauth: true });
+    const gen = this.authGen;
     const tok = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: auth.refreshToken });
     // リフレッシュトークンは変わることがあるので必ず保存し直す
     const v = await this.validate(tok.access_token);
+    // 待っている間に「接続を解除」されていたら保存しない
+    await this.ensureSameConnection(gen, { accessToken: tok.access_token, refreshToken: tok.refresh_token });
     if (!v) throw new RelayError('Twitch の接続が切れました。もう一度アカウントを接続してください', { code: 'reauth', reauth: true });
     this.saveAuth({
       accessToken: tok.access_token,
@@ -134,12 +174,15 @@ class TwitchRelay extends BaseRelay {
   async periodicValidate() {
     const auth = this.data.auth;
     if (this.closed || !auth || !auth.accessToken || auth.needsReauth || !this.credentials()) return;
+    const gen = this.authGen;
     try {
       const v = await this.validate(auth.accessToken);
+      // 検証の間に切断・再接続やトークンの更新があったら、古いトークンの結果は使わない
+      if (this.authGen !== gen || !this.data.auth || this.data.auth.accessToken !== auth.accessToken) return;
       if (v) this.saveAuth({ expiresAt: Date.now() + (Number(v.expires_in) || 0) * 1000, validatedAt: Date.now() });
       else await this.refresh();
     } catch (err) {
-      if (err.reauth) {
+      if (err.reauth && this.authGen === gen) {
         this.saveAuth({ needsReauth: true });
         this.lastError = { message: err.message, code: err.code, at: Date.now() };
         this.onStatusChange();
@@ -165,11 +208,11 @@ class TwitchRelay extends BaseRelay {
   /** 転送先チャンネルを設定（チャンネル名 or URL） */
   async setTarget({ channel }) {
     if (typeof channel !== 'string') throw new RelayError('チャンネル名を入力してください');
-    let login = channel.trim();
-    const m = login.match(/twitch\.tv\/([A-Za-z0-9_]+)/i);
-    if (m) login = m[1];
-    login = login.replace(/^@/, '').toLowerCase();
-    if (!/^[a-z0-9_]{3,25}$/.test(login)) throw new RelayError('チャンネル名の形式が正しくありません（英数字と _ の 3〜25 文字）');
+    const login = parseTwitchLogin(channel);
+    if (!login) {
+      if (TWITCH_URL_RE.test(channel.trim())) throw new RelayError('この URL からはチャンネル名を読み取れませんでした。チャンネル名（例: your_channel）を入力してください');
+      throw new RelayError('チャンネル名の形式が正しくありません（英数字と _ の 3〜25 文字）');
+    }
     if (!this.data.auth || !this.data.auth.refreshToken) throw new RelayError('先にボット用アカウントを接続してください');
     const res = await this.helix('GET', `/users?login=${encodeURIComponent(login)}`);
     if (!res.ok) throw new RelayError(`チャンネルを確認できませんでした (HTTP ${res.status})`);
@@ -210,22 +253,19 @@ class TwitchRelay extends BaseRelay {
     throw new RelayError(`Twitch への送信に失敗しました (HTTP ${res.status})`, { code: 'http', requeue: res.status >= 500, retryAfterMs: res.status >= 500 ? 10000 : 0 });
   }
 
-  async disconnect() {
-    const auth = this.data.auth;
+  /** トークンを無効化（失敗しても切断は続行） */
+  async revokeAuth(auth) {
     const cred = this.credentials();
-    if (auth && auth.accessToken && cred) {
-      // トークンを無効化（失敗しても切断は続行）
-      try {
-        await this.fetch(`${AUTH_BASE}/revoke`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ client_id: cred.clientId, token: auth.accessToken }).toString(),
-        });
-      } catch {
-        /* ignore */
-      }
+    if (!auth || !auth.accessToken || !cred) return;
+    try {
+      await this.fetch(`${AUTH_BASE}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_id: cred.clientId, token: auth.accessToken }).toString(),
+      });
+    } catch {
+      /* ignore */
     }
-    await super.disconnect();
   }
 
   close() {
@@ -235,4 +275,4 @@ class TwitchRelay extends BaseRelay {
   }
 }
 
-module.exports = { TwitchRelay };
+module.exports = { TwitchRelay, parseTwitchLogin };

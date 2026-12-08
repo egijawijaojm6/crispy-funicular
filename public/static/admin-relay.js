@@ -89,7 +89,7 @@ function buildCard(name, ctx) {
   refs.targetText = h('p', { class: 'note' });
   let targetRow;
   if (name === 'twitch') {
-    refs.targetInput = h('input', { class: 'input input-sm', type: 'text', placeholder: '配信するチャンネル名（例: your_channel）' });
+    refs.targetInput = h('input', { class: 'input input-sm', type: 'text', placeholder: '配信するチャンネル名かURL（例: your_channel）' });
     targetRow = h(
       'form',
       {
@@ -211,7 +211,7 @@ function buildCard(name, ctx) {
     }
     refs.enabled.checked = s.enabled;
 
-    const parts = [`送信 ${s.stats.sent}件`, `失敗 ${s.stats.failed}件`, `URLなどで除外 ${s.stats.skipped}件`];
+    const parts = [`送信 ${s.stats.sent}件`, `失敗 ${s.stats.failed}件`, `URL・非表示などで除外 ${s.stats.skipped}件`];
     if (s.queue) parts.push(`送信待ち ${s.queue}件`);
     if (s.pausedUntil) parts.push(`${formatTime(s.pausedUntil)} まで一時停止中`);
     refs.stats.textContent = parts.join(' / ');

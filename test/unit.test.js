@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeIp, expandIpv6, charLength, dateKey, safeEqual } = require('../src/util');
-const { sanitizeLine, sanitizeMultiline, normalizeForMatch, containsUrl, createNgMatcher, prepareNgWords, inspectContent } = require('../src/moderation');
+const { sanitizeLine, sanitizeMultiline, normalizeForMatch, containsUrl, looksLikeLink, createNgMatcher, prepareNgWords, inspectContent } = require('../src/moderation');
 const { TokenBucket, Cooldown } = require('../src/ratelimit');
 const { validateSettingsPatch, ValidationError } = require('../src/store');
 const { parseTrustProxy, parsePublicUrl } = require('../src/config');
@@ -91,40 +91,211 @@ test('prepareNgWords dedupes by normalized form', () => {
   assert.deepEqual(prepareNgWords(['バカ', 'ばか', 'ﾊﾞｶ', 'アホ']), ['バカ', 'アホ']);
 });
 
+// URL とみなすべきもの（表示前のモデレーションでも、外部チャットへの転送でも弾く）
+const URL_POSITIVES = [
+  'http://example.com',
+  'ｈｔｔｐｓ：／／example.com',
+  'h t t p s : / / x',
+  'www.example.org',
+  '見てwww.example.org',
+  'discord.gg/abc',
+  'example.com',
+  'evil.com',
+  'example．com',
+  'ｅｘａｍｐｌｅ．ｃｏｍ',
+  'example。com',
+  'example.comです',
+  'bit.ly/xyz',
+  'twitch.tv/x',
+  'youtube.com/watch',
+  'example dot com',
+  'example(dot)net',
+  'example(dot)com',
+  'example ドット com',
+  'example [dot] nl',
+  'example(dot)nl',
+  'example どっと nl',
+  'exampledotcom',
+  // 英字の dot は片側だけ空白でも（主なドメインのみ）
+  'example dotcom',
+  'exampledot com',
+  'example dot jp',
+  'example  dot  io',
+  'example dot xyz',
+  'EXAMPLE DOT GG',
+  // 2 文字の国別ドメインはすべて
+  'example.nl',
+  'steam-gifts.nl/claim',
+  'login-twitch.eu',
+  'bit.do',
+  'free-steam.it',
+  'mysite.ca',
+  'evil.in',
+  'evil.pl',
+  // よく悪用される gTLD
+  'free nitro: discord.gift/AbCdEf',
+  'evil.zip',
+  'phish.lol',
+  'site.xxx',
+  'event.tokyo',
+  // IPv4
+  '192.168.1.1',
+  '192.168.1.1/a',
+  '見て１９２．１６８．１．１',
+  'ip 10.0.0.1:8080',
+];
+
+// 普通のチャット（URL ではない）
+const URL_NEGATIVES = [
+  'こんにちは！',
+  'thank you. me too',
+  'I love you. co-op is fun',
+  'ver1.5 楽しみ',
+  '3.14',
+  'ok.',
+  'mr. smith',
+  'Mr.',
+  'e.g.',
+  'i.e.',
+  'ver.2',
+  'v1.2.3',
+  'v1.2.3.4',
+  '2024.12.07',
+  'これはコメントです。またね',
+  'see you to.morrow?', // to の後に英字が続くので TLD 扱いしない
+  // 「www…」「ｗｗｗ．」（NFKC で www... / www. になる）は笑い
+  'まじかwww…',
+  'みんなwww…ありがとう',
+  '今の動きうますぎｗｗｗ…',
+  '草ｗｗｗ．',
+  '草www.',
+  'すごい...また明日',
+  'anecdotes',
+  'このゲームのドット絵いいね',
+  // 英字の dot の後が主なドメイン以外の 2 文字の単語（以前は誤検知していた）
+  'polka dot is cute',
+  'put a dot on it',
+  'a dot in the sky',
+  'the dot is red',
+  'red dot sight',
+  'dot dot dot',
+  'おつかれ。gg',
+  '10.5km',
+];
+
 test('containsUrl: positives', () => {
-  for (const s of [
-    'http://example.com',
-    'ｈｔｔｐｓ：／／example.com',
-    'h t t p s : / / x',
-    'www.example.org',
-    'discord.gg/abc',
-    'example.com',
-    'example．com',
-    'example。com',
-    'bit.ly/xyz',
-    'example dot com',
-    'example(dot)net',
-    'example ドット com',
-    'youtube.com/watch',
-  ]) {
-    assert.equal(containsUrl(s), true, s);
-  }
+  for (const s of URL_POSITIVES) assert.equal(containsUrl(s), true, s);
 });
 
 test('containsUrl: negatives (normal chat)', () => {
-  for (const s of [
-    'こんにちは！',
-    'thank you. me too',
-    'I love you. co-op is fun',
-    'ver1.5 楽しみ',
-    '3.14',
-    'ok.',
-    'mr. smith',
-    'これはコメントです。またね',
-    'see you to.morrow?', // to の後に英字が続くので TLD 扱いしない
-  ]) {
+  for (const s of URL_NEGATIVES) assert.equal(containsUrl(s), false, s);
+});
+
+test('looksLikeLink is stricter than containsUrl (for relaying to external chats)', () => {
+  for (const s of URL_POSITIVES) assert.equal(looksLikeLink(s), true, s);
+  // 一覧にないドメインでも、リンクになりうる形（英数字 + ドット + 英字 2 文字以上）なら弾く
+  for (const s of ['example.weirdtld', 'something.museum/x', 'see you to.morrow?', '日本語ドメイン.jp', 'abc。xyzabc', 'ＥＸＡＭＰＬＥ．ＮＥＷＴＬＤ']) {
     assert.equal(containsUrl(s), false, s);
+    assert.equal(looksLikeLink(s), true, s);
   }
+  for (const s of URL_NEGATIVES.filter((x) => x !== 'see you to.morrow?')) assert.equal(looksLikeLink(s), false, s);
+});
+
+// 見えない文字（幅のない文字・空白に見える文字）。sanitizeLine を通っても残るものを含む
+const INVISIBLE_SAMPLES = [
+  0x200d, // ZWJ（絵文字用に sanitizeLine が残す）
+  0xfe0f, // 異体字セレクタ（同上）
+  0xfe00,
+  0xe0100, // 異体字セレクタ補助
+  0x180f, // モンゴル文字の異体字セレクタ
+  0x034f, // CGJ
+  0x0600, // アラビア数字記号（書式制御）
+  0x13430, // エジプト象形文字の書式制御
+  0x1bca0, // 速記の書式制御
+  0x0346, // 結合文字（前の文字と合成されないもの）
+  0x20dd, // 囲み結合文字
+  0x3164, // ハングルのフィラー
+  0xffa0,
+  0x115f,
+  0x1160,
+  0x2800, // 点字の空白
+  0x1d159, // 音符の空白
+  0x17b4, // クメール文字の見えない母音
+  0x180e,
+  0x2060,
+  0x00ad,
+  0xfeff,
+];
+
+test('URL detection is not fooled by invisible characters inside the domain', () => {
+  const templates = [
+    (c) => `discord${c}.gift/abc`,
+    (c) => `discord.${c}gift/abc`,
+    (c) => `steam-gifts${c}.nl/claim`,
+    (c) => `example${c}dot${c}com`,
+    (c) => `ex${c}ample${c}.${c}c${c}om`,
+    (c) => `h${c}ttps://x`,
+    (c) => `w${c}ww.example.org`,
+  ];
+  for (const cp of INVISIBLE_SAMPLES) {
+    const c = String.fromCodePoint(cp);
+    for (const tpl of templates) {
+      const raw = tpl(c);
+      // 生の文字列でも、表示用に無害化した後（実際に判定される文字列）でも。
+      // 無害化で普通の空白になるもの（点字の空白など）は、見える空白なので対象外
+      const clean = sanitizeLine(raw);
+      for (const s of clean.includes(' ') ? [raw] : [raw, clean]) {
+        const label = `U+${cp.toString(16)} ${JSON.stringify(s)}`;
+        assert.equal(containsUrl(s), true, label);
+        assert.equal(looksLikeLink(s), true, label);
+      }
+    }
+  }
+  // 見えない文字がドメインの終わりの区切りになっている場合もこれまでどおり
+  assert.equal(containsUrl('example.com\u200Dabc'), true);
+});
+
+test('URL detection: no zero-width or blank character that survives sanitizeLine can hide a domain', () => {
+  const INVISIBLE = /^[\p{Cf}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]$/u;
+  const BLANK = new Set([0x115f, 0x1160, 0x2800, 0x303f, 0x3164, 0xffa0, 0x1d159]);
+  const leaks = [];
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    const c = String.fromCodePoint(cp);
+    if (!INVISIBLE.test(c) && !BLANK.has(cp)) continue;
+    for (const raw of [`discord${c}.gift/abc`, `discord.${c}gift/abc`]) {
+      const s = sanitizeLine(raw);
+      if (!s.includes(c)) continue; // sanitizeLine で消える・合成されるもの
+      if (!containsUrl(s) || !looksLikeLink(s)) leaks.push(`U+${cp.toString(16)}`);
+    }
+  }
+  assert.deepEqual(leaks, []);
+});
+
+test('URL detection: emoji sequences and Japanese text with invisible characters stay negative', () => {
+  for (const s of [
+    '👨\u200D👩\u200D👧 かわいい',
+    '❤\uFE0F ありがとう。また明日',
+    '草\u200Dwww.',
+    'まじか\uFE0Fwww…',
+    '葛\u{E0100}飾区に住んでます',
+    'thank you.\u200D me too',
+    'polka\u200D dot is cute',
+    '🏳\uFE0F\u200D🌈 おつかれ。gg',
+  ]) {
+    const t = sanitizeLine(s);
+    assert.equal(containsUrl(t), false, t);
+    assert.equal(looksLikeLink(t), false, t);
+  }
+});
+
+test('URL detection does not blow up on long input', () => {
+  const start = Date.now();
+  for (const s of ['a'.repeat(5000), 'a-'.repeat(2500), 'h '.repeat(2000), '1.'.repeat(2000), 'adot'.repeat(1000), 'a ドット '.repeat(500), 'a dot '.repeat(800), 'a\u200D'.repeat(2500), 'a\u200D.'.repeat(1600)]) {
+    containsUrl(s);
+    looksLikeLink(s);
+  }
+  assert.ok(Date.now() - start < 1000);
 });
 
 test('inspectContent', () => {

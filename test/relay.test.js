@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { startApp, request, login, asViewer } = require('./helpers');
 const { createRelays } = require('../src/relay');
 const { parseVideoId } = require('../src/relay/youtube');
+const { parseTwitchLogin } = require('../src/relay/twitch');
 const { truncateUnits } = require('../src/relay/base');
 
 /** ルート表で応答する偽の fetch。routes は途中で書き換えて振る舞いを変えられる */
@@ -46,6 +47,22 @@ async function setup(t, routes, env = {}, overrides = {}) {
   return { ...ctx, cookie, fetchImpl, relayPost };
 }
 
+/** 送信キューを止めておく（送信待ちの間に起きることをテストするため） */
+function hold(relay) {
+  relay.pausedUntil = Date.now() + 60000;
+}
+
+/** hold() や再送待ちの一時停止を解いてすぐ送らせる */
+function release(relay) {
+  relay.pausedUntil = 0;
+  clearTimeout(relay.timer);
+  relay.timer = null;
+  relay.kick();
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isRefresh = (c) => new URLSearchParams(c.body).get('grant_type') === 'refresh_token';
+
 async function oauth(ctx, name) {
   const start = await request(ctx.base, 'GET', `/api/relay/${name}/start?base=${encodeURIComponent(ctx.base)}`, { headers: { Cookie: ctx.cookie } });
   assert.equal(start.status, 302, start.text);
@@ -78,6 +95,19 @@ function twitchRoutes() {
     [TW.users]: (c) => (c.url.searchParams.get('login') === 'streamer_a' ? { body: { data: [{ id: '123', login: 'streamer_a', display_name: 'Streamer_A' }] } } : { body: { data: [] } }),
     [TW.chat]: () => ({ body: { data: [{ message_id: 'm1', is_sent: true, drop_reason: null }] } }),
   };
+}
+
+/** 接続済み・転送先設定済み・転送オンの Twitch */
+async function twitchReady(t, routes = twitchRoutes()) {
+  const ctx = await setup(t, routes);
+  await ctx.relayPost('twitch', 'credentials', { clientId: 'clientid123', clientSecret: 'secretsecret123' });
+  await oauth(ctx, 'twitch');
+  assert.equal((await ctx.relayPost('twitch', 'target', { channel: 'streamer_a' })).status, 200);
+  await ctx.relayPost('twitch', 'settings', { enabled: true });
+  await request(ctx.base, 'POST', '/api/admin/settings', { headers: { Cookie: ctx.cookie }, json: { settings: { slowMode: 0 } } });
+  const relay = ctx.app.relays._relays.twitch;
+  clearTimeout(relay.firstValidate); // 起動 2 秒後のトークン検証がテストの途中で割り込まないように
+  return { ...ctx, routes, relay };
 }
 
 test('Twitch: credentials → OAuth → target → relay approved messages', async (t) => {
@@ -248,6 +278,230 @@ test('Twitch: credentials from environment variables cannot be overwritten', asy
   assert.equal(loc.searchParams.get('client_id'), 'envclient123');
 });
 
+test('Relay: anything that looks like a link is never relayed', async (t) => {
+  const { base, cookie, fetchImpl, relay, relayPost } = await twitchReady(t);
+  // 表示側の URL ブロックを切っても（＝画面には出ても）、転送では除外する
+  await request(base, 'POST', '/api/admin/settings', { headers: { Cookie: cookie }, json: { settings: { blockUrls: false } } });
+  const links = ['free nitro: discord.gift/AbCdEf', 'login here steam-gifts.nl/claim', 'foo.nl', 'node.js 使ってる', 'see abc.defg', '192.168.1.1/a'];
+  for (const [i, text] of links.entries()) {
+    const r = await request(base, 'POST', '/api/post', { headers: asViewer(`10.24.0.${i + 1}`), json: { text } });
+    assert.equal(r.json.status, 'approved', text);
+  }
+  await request(base, 'POST', '/api/post', { headers: asViewer('10.24.0.99'), json: { text: 'ふつうのメッセージ 3.14' } });
+  await waitFor(() => fetchImpl.callsTo(TW.chat).length === 1);
+  await sleep(100);
+  assert.deepEqual(
+    fetchImpl.callsTo(TW.chat).map((c) => JSON.parse(c.body).message),
+    ['[匿名] ふつうのメッセージ 3.14'],
+  );
+  assert.equal(relay.stats.skipped, links.length);
+
+  // 文字数で切り詰めた結果がリンクの形（abc.defg…）になるものも送らない
+  relay.maxLength = 18;
+  relay.enqueue({ id: 'x', text: 'see abc.defg1 ok' });
+  assert.equal(relay.queue.length, 0);
+  assert.equal(relay.stats.skipped, links.length + 1);
+
+  // 先頭の文字にリンクに見えるものは使えない
+  const bad = await relayPost('twitch', 'settings', { prefix: 'anon.bot' });
+  assert.equal(bad.status, 400);
+  assert.match(bad.json.message, /URL/);
+});
+
+test('Relay: messages hidden or cleared while waiting to be sent are not relayed', async (t) => {
+  const { base, cookie, fetchImpl, relay, routes } = await twitchReady(t);
+  const action = (json) => request(base, 'POST', '/api/admin/action', { headers: { Cookie: cookie }, json });
+  const post = async (ip, text) => (await request(base, 'POST', '/api/post', { headers: asViewer(ip), json: { text } })).json.id;
+  const chatCalls = () => fetchImpl.callsTo(TW.chat);
+  await request(base, 'POST', '/api/admin/settings', { headers: { Cookie: cookie }, json: { settings: { mode: 'manual' } } });
+
+  // まとめて承認 → 送信待ちの間に 1 件を非表示（BAN で消した場合も同じ）
+  hold(relay);
+  const ids = [await post('10.25.0.1', 'msg1'), await post('10.25.0.2', 'msg2'), await post('10.25.0.3', 'msg3')];
+  await action({ type: 'approve', ids });
+  assert.equal(relay.queue.length, 3);
+  await action({ type: 'hide', id: ids[1] });
+  release(relay);
+  await waitFor(() => chatCalls().length === 2);
+  await sleep(100);
+  assert.deepEqual(
+    chatCalls().map((c) => JSON.parse(c.body).message),
+    ['[匿名] msg1', '[匿名] msg3'],
+  );
+  assert.equal(relay.stats.skipped, 1);
+
+  // 再送待ちの間に非表示
+  routes[TW.chat] = () => ({ status: 500 });
+  const id4 = await post('10.25.0.4', 'msg4');
+  await action({ type: 'approve', id: id4 });
+  await waitFor(() => relay.lastError && relay.lastError.code === 'http');
+  assert.equal(relay.queue.length, 1, 'requeued for a retry');
+  routes[TW.chat] = twitchRoutes()[TW.chat];
+  await action({ type: 'hide', id: id4 });
+  release(relay);
+  await waitFor(() => relay.queue.length === 0);
+  await sleep(100);
+  assert.equal(chatCalls().length, 3, 'only the first (failed) attempt was made');
+  assert.equal(relay.stats.skipped, 2);
+
+  // 送信待ちの間に全削除
+  hold(relay);
+  const more = [await post('10.25.0.5', 'msg5'), await post('10.25.0.6', 'msg6')];
+  await action({ type: 'approve', ids: more });
+  assert.equal(relay.queue.length, 2);
+  await action({ type: 'clear' });
+  release(relay);
+  await waitFor(() => relay.queue.length === 0);
+  await sleep(100);
+  assert.equal(chatCalls().length, 3);
+  assert.equal(relay.stats.skipped, 4);
+  assert.equal(relay.stats.sent, 2);
+});
+
+test('Relay: a message dropped from the queue because it was hidden is relayed once when re-approved', async (t) => {
+  const { base, cookie, fetchImpl, relay } = await twitchReady(t);
+  const action = (json) => request(base, 'POST', '/api/admin/action', { headers: { Cookie: cookie }, json });
+  const sent = () => fetchImpl.callsTo(TW.chat).map((c) => JSON.parse(c.body).message);
+  await request(base, 'POST', '/api/admin/settings', { headers: { Cookie: cookie }, json: { settings: { mode: 'manual' } } });
+  const id = (await request(base, 'POST', '/api/post', { headers: asViewer('10.26.0.1'), json: { text: 'again' } })).json.id;
+
+  // 承認 → 送信待ち（一時停止中）に非表示 → キューから捨てられる
+  hold(relay);
+  await action({ type: 'approve', id });
+  assert.equal(relay.queue.length, 1);
+  await action({ type: 'hide', id });
+  release(relay);
+  await waitFor(() => relay.queue.length === 0 && relay.stats.skipped === 1);
+  await sleep(50);
+  assert.deepEqual(sent(), []);
+
+  // もう一度承認すると、今度は転送される（1 回だけ）
+  await action({ type: 'approve', id });
+  await waitFor(() => sent().length === 1);
+  // さらに非表示 → 再表示しても二重には送らない
+  await action({ type: 'hide', id });
+  await action({ type: 'approve', id });
+  await sleep(150);
+  assert.deepEqual(sent(), ['[匿名] again']);
+  assert.equal(relay.stats.sent, 1);
+
+  // 送信待ちの間に非表示 → 再表示（キューから捨てられる前）でも 1 回だけ
+  const id2 = (await request(base, 'POST', '/api/post', { headers: asViewer('10.26.0.2'), json: { text: 'quick toggle' } })).json.id;
+  hold(relay);
+  await action({ type: 'approve', id: id2 });
+  await action({ type: 'hide', id: id2 });
+  await action({ type: 'approve', id: id2 });
+  assert.equal(relay.queue.length, 1, 'not queued twice');
+  release(relay);
+  await waitFor(() => sent().length === 2);
+  await sleep(150);
+  assert.deepEqual(sent(), ['[匿名] again', '[匿名] quick toggle']);
+});
+
+test('Relay: the set of handled message ids is bounded', async (t) => {
+  const { relay } = await twitchReady(t);
+  const { MAX_HANDLED } = require('../src/relay/base');
+  hold(relay);
+  relay.enqueue({ id: 'first', text: 'hello' });
+  for (let i = 0; i < MAX_HANDLED + 10; i++) relay._markHandled(`id-${i}`);
+  assert.equal(relay.handled.size, MAX_HANDLED);
+  assert.equal(relay.handled.has('first'), false, 'oldest ids are evicted first');
+  assert.equal(relay.handled.has(`id-${MAX_HANDLED + 9}`), true);
+  relay.queue = [];
+});
+
+test('Twitch: disconnecting during a token refresh keeps it disconnected', async (t) => {
+  const routes = twitchRoutes();
+  const { base, fetchImpl, relay, relayPost, app } = await twitchReady(t, routes);
+  relay.saveAuth({ expiresAt: Date.now() + 60000 }); // 次の送信でトークンを更新させる
+  let open;
+  const gate = new Promise((r) => (open = r));
+  const token = routes[TW.token];
+  routes[TW.token] = async (c) => {
+    if (isRefresh(c)) await gate; // トークンの更新に時間がかかっている
+    return token(c);
+  };
+  await request(base, 'POST', '/api/post', { headers: asViewer('10.26.0.1'), json: { text: 'hello' } });
+  await waitFor(() => fetchImpl.callsTo(TW.token).some(isRefresh));
+
+  const dc = await relayPost('twitch', 'disconnect', {});
+  assert.equal(dc.json.relays.twitch.connected, false);
+  assert.equal(dc.json.relays.twitch.enabled, false);
+  assert.equal(new URLSearchParams(fetchImpl.callsTo(TW.revoke)[0].body).get('token'), 'at1');
+
+  open();
+  // 更新で取れたトークンは保存せずに無効化する
+  await waitFor(() => fetchImpl.callsTo(TW.revoke).length === 2);
+  await sleep(100);
+  const fresh = new URLSearchParams(fetchImpl.callsTo(TW.revoke)[1].body).get('token');
+  assert.notEqual(fresh, 'at1');
+  assert.equal(app.store.getRelay('twitch').auth, null);
+  const st = app.relays.status().twitch;
+  assert.equal(st.connected, false);
+  assert.equal(st.needsReauth, false);
+  assert.equal(st.account, null);
+  assert.equal(st.lastError, null);
+  assert.equal(fetchImpl.callsTo(TW.chat).length, 0, 'nothing is posted after the disconnect');
+  assert.equal(relay.stats.sent, 0);
+  assert.equal(relay.queue.length, 0);
+});
+
+test('Twitch: target accepts popout chat / moderator / embed / player URLs', async (t) => {
+  const ctx = await setup(t, twitchRoutes());
+  await ctx.relayPost('twitch', 'credentials', { clientId: 'clientid123', clientSecret: 'secretsecret123' });
+  await oauth(ctx, 'twitch');
+  for (const channel of [
+    'https://www.twitch.tv/popout/streamer_a/chat?popout=',
+    'https://www.twitch.tv/moderator/streamer_a',
+    'twitch.tv/embed/streamer_a/chat?parent=example.com',
+    'https://player.twitch.tv/?channel=Streamer_A&parent=example.com',
+  ]) {
+    const r = await ctx.relayPost('twitch', 'target', { channel });
+    assert.equal(r.status, 200, `${channel}: ${r.text}`);
+    assert.equal(r.json.relays.twitch.target.login, 'streamer_a');
+  }
+  assert.deepEqual(new Set(ctx.fetchImpl.callsTo(TW.users).map((c) => c.url.searchParams.get('login'))), new Set(['streamer_a']));
+  const dir = await ctx.relayPost('twitch', 'target', { channel: 'https://www.twitch.tv/directory/category/just-chatting' });
+  assert.equal(dir.status, 400);
+  assert.match(dir.json.message, /読み取れません/);
+});
+
+test('parseTwitchLogin', () => {
+  for (const s of [
+    'streamer_a',
+    '@Streamer_A',
+    ' streamer_a ',
+    'https://www.twitch.tv/Streamer_A',
+    'https://twitch.tv/streamer_a/',
+    'twitch.tv/streamer_a?sr=a',
+    'https://m.twitch.tv/streamer_a',
+    'https://www.twitch.tv/streamer_a/videos',
+    'https://www.twitch.tv/popout/streamer_a/chat?popout=',
+    'https://www.twitch.tv/moderator/streamer_a',
+    'https://www.twitch.tv/embed/streamer_a/chat?parent=example.com',
+    'https://player.twitch.tv/?channel=streamer_a&parent=example.com',
+    'https://dashboard.twitch.tv/u/streamer_a/stream-manager',
+  ]) {
+    assert.equal(parseTwitchLogin(s), 'streamer_a', s);
+  }
+  for (const s of [
+    '',
+    'no such channel!',
+    'twitch.tv',
+    'https://www.twitch.tv/popout',
+    'https://www.twitch.tv/directory/category/just-chatting',
+    'https://www.twitch.tv/videos/123456789',
+    'https://www.twitch.tv/settings/profile',
+    'https://clips.twitch.tv/SomeClipSlug',
+    'https://dashboard.twitch.tv/stream-manager',
+    'https://example.com/twitch.tv/streamer_a',
+    'twitch.tv.example.com/streamer_a',
+    null,
+  ]) {
+    assert.equal(parseTwitchLogin(s), null, String(s));
+  }
+});
+
 const YT = {
   token: 'POST https://oauth2.googleapis.com/token',
   revoke: 'POST https://oauth2.googleapis.com/revoke',
@@ -379,6 +633,79 @@ test('YouTube: invalid_grant on refresh requires re-auth', async (t) => {
   const r = await ctx.relayPost('youtube', 'target', { video: 'abcdefghijk' });
   assert.equal(r.status, 400);
   assert.match(r.json.message, /7 日/);
+});
+
+/** 接続済み・転送先設定済み・転送オンの YouTube（ここまでで 2 ユニット使う） */
+async function youtubeReady(t, routes = youtubeRoutes()) {
+  const ctx = await setup(t, routes);
+  await ctx.relayPost('youtube', 'credentials', { clientId: '1234-abc.apps.googleusercontent.com', clientSecret: 'GOCSPX-secret123' });
+  await oauth(ctx, 'youtube');
+  assert.equal((await ctx.relayPost('youtube', 'target', { video: 'abcdefghijk' })).status, 200);
+  await ctx.relayPost('youtube', 'settings', { enabled: true });
+  await request(ctx.base, 'POST', '/api/admin/settings', { headers: { Cookie: ctx.cookie }, json: { settings: { slowMode: 0 } } });
+  return { ...ctx, routes, relay: ctx.app.relays._relays.youtube };
+}
+
+test('YouTube: quota is charged only for requests Google answered', async (t) => {
+  const routes = youtubeRoutes();
+  const { base, fetchImpl, relay } = await youtubeReady(t, routes);
+  assert.equal(relay.quota().used, 2);
+
+  // 接続できなかった（Google に届いていない）リクエストは数えない
+  routes[YT.insert] = () => {
+    throw new TypeError('fetch failed');
+  };
+  await request(base, 'POST', '/api/post', { headers: asViewer('10.27.0.1'), json: { text: 'hello' } });
+  await waitFor(() => relay.lastError && relay.lastError.code === 'network');
+  assert.equal(fetchImpl.callsTo(YT.insert).length, 1);
+  assert.equal(relay.quota().used, 2);
+  assert.equal(relay.queue.length, 1, 'requeued for a retry');
+
+  // 401 → トークンを更新して送り直す。数えるのは送り直した 1 回分だけ
+  let first = true;
+  routes[YT.insert] = () => {
+    if (first) {
+      first = false;
+      return { status: 401, body: { error: { code: 401, message: 'Invalid Credentials', errors: [{ reason: 'authError' }] } } };
+    }
+    return { body: { id: 'ok' } };
+  };
+  release(relay);
+  await waitFor(() => relay.stats.sent === 1);
+  assert.equal(fetchImpl.callsTo(YT.insert).length, 3);
+  assert.equal(fetchImpl.callsTo(YT.insert).at(-1).headers.Authorization, 'Bearer ya29.second');
+  assert.equal(relay.quota().used, 2 + 20);
+});
+
+test('YouTube: disconnecting during a token refresh keeps it disconnected', async (t) => {
+  const routes = youtubeRoutes();
+  const { base, fetchImpl, relay, relayPost, app } = await youtubeReady(t, routes);
+  relay.saveAuth({ expiresAt: Date.now() + 30000 }); // 次の送信でトークンを更新させる
+  let open;
+  const gate = new Promise((r) => (open = r));
+  const token = routes[YT.token];
+  routes[YT.token] = async (c) => {
+    if (isRefresh(c)) await gate;
+    return token(c);
+  };
+  await request(base, 'POST', '/api/post', { headers: asViewer('10.28.0.1'), json: { text: 'hello' } });
+  await waitFor(() => fetchImpl.callsTo(YT.token).some(isRefresh));
+
+  const dc = await relayPost('youtube', 'disconnect', {});
+  assert.equal(dc.json.relays.youtube.connected, false);
+  assert.equal(new URLSearchParams(fetchImpl.callsTo(YT.revoke)[0].body).get('token'), '1//refresh');
+
+  open();
+  await waitFor(() => fetchImpl.callsTo(YT.revoke).length === 2);
+  await sleep(100);
+  assert.equal(new URLSearchParams(fetchImpl.callsTo(YT.revoke)[1].body).get('token'), 'ya29.second');
+  assert.equal(app.store.getRelay('youtube').auth, null);
+  const st = app.relays.status().youtube;
+  assert.equal(st.connected, false);
+  assert.equal(st.ready, false);
+  assert.equal(st.lastError, null);
+  assert.equal(fetchImpl.callsTo(YT.insert).length, 0, 'nothing is posted after the disconnect');
+  assert.equal(relay.quota().used, 2);
 });
 
 test('OAuth callback: denied and missing scope', async (t) => {

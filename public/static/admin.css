@@ -160,6 +160,7 @@
   top: 0;
   z-index: 2;
   display: flex;
+  flex-wrap: wrap; /* 幅が足りなければ検索欄を次の行へ（タブを押しつぶさない） */
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -359,6 +360,14 @@ kbd {
   justify-content: flex-start;
 }
 
+/* 幅の狭い画面では右端をボタンにそろえて、画面からはみ出さないようにする */
+@media (max-width: 480px) {
+  .ban-menu-pop {
+    left: auto;
+    right: 0;
+  }
+}
+
 .ban-menu-pop small {
   color: var(--muted);
   font-size: 11px;
@@ -376,6 +385,7 @@ kbd {
 }
 
 .tab {
+  flex: none;
   padding: 4px 10px;
   border: none;
   border-radius: 8px;
@@ -383,6 +393,7 @@ kbd {
   color: var(--muted);
   font-size: 13px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .tab.is-active {

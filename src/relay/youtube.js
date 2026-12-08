@@ -132,15 +132,13 @@ class YouTubeRelay extends BaseRelay {
     const scopes = String(tok.scope || '').split(/\s+/);
     if (!scopes.includes(SCOPE)) throw new RelayError('YouTube の管理権限が許可されませんでした。確認画面ですべての項目にチェックを入れてください');
     if (!tok.refresh_token) throw new RelayError('リフレッシュトークンを取得できませんでした。もう一度接続してください');
-    this.save({
-      auth: {
-        accessToken: tok.access_token,
-        refreshToken: tok.refresh_token,
-        expiresAt: Date.now() + (Number(tok.expires_in) || 3600) * 1000,
-        refreshExpiresAt: tok.refresh_token_expires_in ? Date.now() + Number(tok.refresh_token_expires_in) * 1000 : null,
-        account: null,
-        needsReauth: false,
-      },
+    this.replaceAuth({
+      accessToken: tok.access_token,
+      refreshToken: tok.refresh_token,
+      expiresAt: Date.now() + (Number(tok.expires_in) || 3600) * 1000,
+      refreshExpiresAt: tok.refresh_token_expires_in ? Date.now() + Number(tok.refresh_token_expires_in) * 1000 : null,
+      account: null,
+      needsReauth: false,
     });
     // 接続したチャンネル名を取得（表示用）
     try {
@@ -159,7 +157,10 @@ class YouTubeRelay extends BaseRelay {
   async refresh() {
     const auth = this.data.auth;
     if (!auth || !auth.refreshToken) throw new RelayError('YouTube アカウントが接続されていません', { code: 'reauth', reauth: true });
+    const gen = this.authGen;
     const tok = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: auth.refreshToken });
+    // 待っている間に「接続を解除」されていたら保存しない
+    await this.ensureSameConnection(gen, { accessToken: tok.access_token, refreshToken: tok.refresh_token });
     this.saveAuth({
       accessToken: tok.access_token,
       refreshToken: tok.refresh_token || auth.refreshToken,
@@ -180,16 +181,18 @@ class YouTubeRelay extends BaseRelay {
   async api(method, path, query, body, cost, retried = false) {
     const token = await this.accessToken();
     const qs = new URLSearchParams(query).toString();
-    this.useQuota(cost); // 失敗してもクォータは消費される
     const res = await this.fetch(`${API}${path}?${qs}`, {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
+    // トークン切れ（401）は更新して送り直し、送り直した分だけ数える
     if (res.status === 401 && !retried) {
       await this.refresh();
       return this.api(method, path, query, body, cost, true);
     }
+    // クォータは Google から応答があったリクエストだけ数える（エラー応答でも消費される。接続できなかったものは数えない）
+    this.useQuota(cost);
     return res;
   }
 
@@ -284,20 +287,19 @@ class YouTubeRelay extends BaseRelay {
     }
   }
 
-  async disconnect() {
-    const auth = this.data.auth;
-    if (auth && (auth.refreshToken || auth.accessToken)) {
-      try {
-        await this.fetch(REVOKE_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token: auth.refreshToken || auth.accessToken }).toString(),
-        });
-      } catch {
-        /* ignore */
-      }
+  /** トークンを無効化（失敗しても切断は続行） */
+  async revokeAuth(auth) {
+    const token = auth && (auth.refreshToken || auth.accessToken);
+    if (!token) return;
+    try {
+      await this.fetch(REVOKE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }).toString(),
+      });
+    } catch {
+      /* ignore */
     }
-    await super.disconnect();
   }
 }
 

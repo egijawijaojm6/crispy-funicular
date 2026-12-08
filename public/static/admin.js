@@ -47,7 +47,8 @@ async function act(body, okMsg) {
 async function saveSettings(patch, okMsg = '保存しました') {
   try {
     const r = await postJson('/api/admin/settings', { settings: patch });
-    applySettings(r.settings, { force: true });
+    // 編集途中のほかのフォームは上書きしない（送信したフォームは submit 側で入れ直す）
+    applySettings(r.settings);
     if (okMsg) toast(okMsg);
     state.live?.refresh();
     return true;
@@ -93,6 +94,11 @@ function beep() {
   } catch {
     /* ignore */
   }
+}
+
+/** 新しく届いたメッセージで通知音を鳴らすか（ベルの設定しだい） */
+function wantsBeep(m) {
+  return state.sound === 'all' || (state.sound === 'pending' && m.status === 'pending');
 }
 
 const SOUND_LABEL = { off: '🔕 通知音なし', pending: '🔔 承認待ちのみ', all: '🔔 すべて' };
@@ -209,13 +215,18 @@ function sortedMessages() {
 function renderPending() {
   const pending = sortedMessages().filter((m) => m.status === 'pending');
   $('pending-list').replaceChildren(...pending.map((m) => messageItem(m)));
-  $('pending-empty').hidden = pending.length > 0;
+  renderPendingCount(pending.length);
+}
+
+/** 承認待ちの件数（バッジ・ボタン・タブのタイトル） */
+function renderPendingCount(n) {
+  $('pending-empty').hidden = n > 0;
   const count = $('pending-count');
-  count.textContent = String(pending.length);
-  count.classList.toggle('is-hot', pending.length > 0);
-  $('approve-all').disabled = pending.length === 0;
+  count.textContent = String(n);
+  count.classList.toggle('is-hot', n > 0);
+  $('approve-all').disabled = n === 0;
   const title = state.settings ? state.settings.title : '匿名チャット';
-  document.title = `${pending.length ? `(${pending.length}) ` : ''}管理画面 - ${title}`;
+  document.title = `${n ? `(${n}) ` : ''}管理画面 - ${title}`;
 }
 
 function renderList() {
@@ -237,6 +248,21 @@ function renderAll() {
   renderSpotlight();
 }
 
+/**
+ * 一覧の中の、seq の順番どおりの位置に要素を入れる。
+ * 「すべて」の一覧は新しい順、承認待ちは古い順に並んでいる
+ */
+function insertSorted(list, el, m, { newestFirst }) {
+  for (const c of list.children) {
+    const seq = state.messages.get(c.dataset.id)?.seq;
+    if (seq !== undefined && (newestFirst ? seq < m.seq : seq > m.seq)) {
+      list.insertBefore(el, c);
+      return;
+    }
+  }
+  list.append(el);
+}
+
 /** 1件の追加・更新を差分で反映（開いているBANメニューなどを壊さないため） */
 function upsertMessage(m, { isNew = false } = {}) {
   state.messages.set(m.id, m);
@@ -246,8 +272,7 @@ function upsertMessage(m, { isNew = false } = {}) {
   if (matchesFilter(m)) {
     const el = messageItem(m, { isNew });
     if (existing) existing.replaceWith(el);
-    else if (isNew) $('all-list').prepend(el);
-    else renderList();
+    else insertSorted($('all-list'), el, m, { newestFirst: true });
   } else if (existing) {
     existing.remove();
   }
@@ -257,24 +282,63 @@ function upsertMessage(m, { isNew = false } = {}) {
   if (m.status === 'pending') {
     const el = messageItem(m, { isNew });
     if (pend) pend.replaceWith(el);
-    else $('pending-list').append(el);
+    else insertSorted($('pending-list'), el, m, { newestFirst: false });
   } else if (pend) {
     pend.remove();
   }
-  const pendingCount = $('pending-list').children.length;
-  $('pending-empty').hidden = pendingCount > 0;
-  $('pending-count').textContent = String(pendingCount);
-  $('pending-count').classList.toggle('is-hot', pendingCount > 0);
-  $('approve-all').disabled = pendingCount === 0;
-  const title = state.settings ? state.settings.title : '匿名チャット';
-  document.title = `${pendingCount ? `(${pendingCount}) ` : ''}管理画面 - ${title}`;
+  renderPendingCount($('pending-list').children.length);
+}
+
+/**
+ * 全体の状態（ポーリングの応答・SSE の再接続）を、いまの表示との差分で反映する。
+ * 全部を描き直すと開いている BAN メニューが閉じ、新着の通知音やハイライトも出ないため。
+ */
+function applyMessagesDiff(messages, spotlightId) {
+  // 新着かどうかの基準：反映する前に手元にあったいちばん新しいメッセージ
+  let newestSeq = -Infinity;
+  for (const m of state.messages.values()) newestSeq = Math.max(newestSeq, m.seq);
+  const next = new Map(messages.map((m) => [m.id, m]));
+  // なくなったもの（消去・古いものの切り捨て）
+  for (const id of [...state.messages.keys()]) {
+    if (next.has(id)) continue;
+    state.messages.delete(id);
+    const sel = `[data-id="${CSS.escape(id)}"]`;
+    $('all-list').querySelector(sel)?.remove();
+    $('pending-list').querySelector(sel)?.remove();
+  }
+  const prevSpot = state.spotlightId;
+  state.spotlightId = spotlightId;
+  const spotChanged = (id) => prevSpot !== spotlightId && (id === prevSpot || id === spotlightId);
+  const fresh = [];
+  for (const m of [...next.values()].sort((a, b) => a.seq - b.seq)) {
+    const old = state.messages.get(m.id);
+    if (!old) {
+      // 手元にない古いもの（例：手元では切り捨てたが、大きく表示中なのでサーバーが送り直してきたもの）は
+      // 新着ではないので、ハイライトも通知音もなしで順番どおりの位置に入れる
+      if (m.seq > newestSeq) fresh.push(m);
+      else upsertMessage(m);
+    } else if (spotChanged(m.id) || JSON.stringify(old) !== JSON.stringify(m)) {
+      upsertMessage(m);
+    }
+  }
+  // 手元のどれよりも新しいものだけを新着として扱う（SSE の 'message' と同じ）
+  for (const m of fresh) upsertMessage(m, { isNew: true });
+  if (fresh.some(wantsBeep)) beep();
+  renderSpotlight();
+  $('all-empty').hidden = $('all-list').children.length > 0;
+  $('all-empty').textContent = state.messages.size === 0 ? 'メッセージはまだありません' : '該当するメッセージはありません';
+  renderPendingCount($('pending-list').children.length);
 }
 
 function trimMessages() {
   const MAX = 600;
-  if (state.messages.size <= MAX) return;
-  const sorted = sortedMessages();
-  for (const m of sorted.slice(0, sorted.length - MAX)) {
+  const extra = state.messages.size - MAX;
+  if (extra <= 0) return;
+  // 大きく表示中のものは残す（サーバーも古くても送ってくるので、消すと次の全体更新で戻ってくるだけ）
+  const oldest = sortedMessages()
+    .filter((m) => m.id !== state.spotlightId)
+    .slice(0, extra);
+  for (const m of oldest) {
     state.messages.delete(m.id);
     document.querySelectorAll(`[data-id="${CSS.escape(m.id)}"]`).forEach((el) => el.remove());
   }
@@ -632,17 +696,24 @@ function showRelayNotice() {
 
 function onInit(d) {
   const firstTime = !state.initialized;
+  // 同じサーバー起動のあいだは差分で反映する（ポーリングでは更新がいつもこの形で届く）。
+  // 描き直すのは最初の1回と、サーバーが再起動して連番が振り直されたときだけ
+  const sameBoot = !firstTime && d.boot === state.boot;
   state.initialized = true;
   state.v = d.v;
   state.boot = d.boot;
   state.envPublicUrl = d.envPublicUrl || '';
-  state.messages = new Map(d.messages.map((m) => [m.id, m]));
-  state.spotlightId = d.spotlightId;
   state.bans = d.bans;
   state.stats = d.stats;
   state.relays = d.relays;
   applySettings(d.settings, { force: firstTime });
-  renderAll();
+  if (sameBoot) {
+    applyMessagesDiff(d.messages, d.spotlightId);
+  } else {
+    state.messages = new Map(d.messages.map((m) => [m.id, m]));
+    state.spotlightId = d.spotlightId;
+    renderAll();
+  }
   renderBans();
   renderStats();
   renderRelayPanel();
@@ -655,7 +726,7 @@ function onEvent(name, d) {
       const m = d.message;
       upsertMessage(m, { isNew: true });
       trimMessages();
-      if (state.sound === 'all' || (state.sound === 'pending' && m.status === 'pending')) beep();
+      if (wantsBeep(m)) beep();
       break;
     }
     case 'update': {

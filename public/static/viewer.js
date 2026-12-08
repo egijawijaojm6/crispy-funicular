@@ -27,6 +27,7 @@ const els = {
 
 const state = {
   settings: null,
+  boot: null, // サーバーの起動ID（変わったら連番が振り直されている）
   messages: new Map(), // id → message（seq 昇順で保持）
   spotlightId: null,
   mine: loadMine(),
@@ -145,9 +146,8 @@ function renderAll() {
   if (stick) scrollToBottom();
 }
 
-function addMessage(m) {
+function addMessage(m, { stick = isNearBottom() } = {}) {
   if (state.messages.has(m.id)) return;
-  const stick = isNearBottom();
   state.messages.set(m.id, m);
   // 通常は末尾に追加。順序が前後した場合だけ全体を描き直す
   const last = els.feed.lastElementChild;
@@ -157,14 +157,59 @@ function addMessage(m) {
   } else {
     els.feed.append(messageEl(m));
   }
-  while (state.messages.size > MAX_FEED) {
-    const oldest = [...state.messages.values()].sort((a, b) => a.seq - b.seq)[0];
-    state.messages.delete(oldest.id);
-    els.feed.querySelector(`[data-id="${CSS.escape(oldest.id)}"]`)?.remove();
-  }
+  trimFeed();
   els.empty.hidden = true;
   if (stick || state.mine.has(m.id)) scrollToBottom();
   else els.jump.hidden = false;
+}
+
+/** 表示している件数が上限を超えたら、古いものから消す */
+function trimFeed() {
+  const extra = state.messages.size - MAX_FEED;
+  if (extra <= 0) return;
+  const oldest = [...state.messages.values()].sort((a, b) => a.seq - b.seq).slice(0, extra);
+  removeMessages(oldest.map((m) => m.id));
+}
+
+/** 画面（スクロール範囲）に見えている最初の吹き出し */
+function firstVisibleItem() {
+  const top = els.feedWrap.getBoundingClientRect().top;
+  for (const el of els.feed.children) {
+    if (el.getBoundingClientRect().bottom > top) return el;
+  }
+  return null;
+}
+
+/**
+ * いま表示している最新より古いメッセージを、順番どおりの位置に差し込む。
+ * ポーリングで表示範囲がいっぱいのとき、1件が非表示になると範囲の外にあった古いものが入ってくる。
+ * 新着ではないので、入場アニメーションも「新着」ボタンも出さず、読んでいる位置も動かさない。
+ */
+function insertOlder(list, stick) {
+  const anchor = stick ? null : firstVisibleItem();
+  const anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
+  for (const m of list) {
+    state.messages.set(m.id, m);
+    const el = messageEl(m);
+    el.classList.add('is-updated');
+    let after = null;
+    for (const c of els.feed.children) {
+      if ((state.messages.get(c.dataset.id)?.seq ?? Infinity) > m.seq) {
+        after = c;
+        break;
+      }
+    }
+    els.feed.insertBefore(el, after);
+  }
+  trimFeed();
+  els.empty.hidden = state.messages.size > 0;
+  if (stick) {
+    scrollToBottom();
+  } else if (anchor && anchor.isConnected) {
+    // 上に差し込んだぶん下へずれた位置を戻す（ブラウザのスクロールアンカーが効いていればずれは 0）
+    const shift = anchor.getBoundingClientRect().top - anchorTop;
+    if (shift) els.feedWrap.scrollTop += shift;
+  }
 }
 
 function removeMessages(ids) {
@@ -182,7 +227,49 @@ function setSpotlight(message) {
     if (!id) continue;
     const m = state.messages.get(id);
     const el = els.feed.querySelector(`[data-id="${CSS.escape(id)}"]`);
-    if (m && el) el.replaceWith(messageEl(m));
+    if (!m || !el) continue;
+    // 見た目を変えるだけなので入場アニメーションはやり直さない
+    const fresh = messageEl(m);
+    fresh.classList.add('is-updated');
+    el.replaceWith(fresh);
+  }
+}
+
+/**
+ * 全体の状態（ポーリングの応答・SSE の再接続）を、いまの表示との差分で反映する。
+ * 全部を描き直すと、すべての吹き出しが入場アニメーションをやり直し、「新着」ボタンも出ないため。
+ */
+function applySnapshot(d) {
+  // 途中で高さが変わっても判定がぶれないように、反映する前に「いちばん下を見ていたか」を決めておく
+  const stick = isNearBottom();
+  const next = new Map(d.messages.map((m) => [m.id, m]));
+  // 新着かどうかの境目は、取り除く前に表示していた最新の seq で決める
+  // （1回の更新で表示中のものが全部消えても、繰り上がってきた古いものを新着扱いしない）
+  let newestSeq = 0;
+  for (const m of state.messages.values()) newestSeq = Math.max(newestSeq, m.seq);
+  // 消えたもの、および表示し直しで順番（seq）が変わったもの（後で末尾に足し直す）
+  const gone = [...state.messages.values()].filter((m) => !next.has(m.id) || next.get(m.id).seq !== m.seq).map((m) => m.id);
+  if (gone.length) removeMessages(gone);
+  const spotId = d.spotlight ? d.spotlight.id : null;
+  if (spotId !== state.spotlightId) setSpotlight(d.spotlight);
+  // 内容が変わったもの（表示設定の変更で名前・IDが変わったなど）はその場で差し替える
+  for (const m of next.values()) {
+    const old = state.messages.get(m.id);
+    if (!old || JSON.stringify(old) === JSON.stringify(m)) continue;
+    state.messages.set(m.id, m);
+    const el = els.feed.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+    if (el) {
+      const fresh = messageEl(m);
+      fresh.classList.add('is-updated');
+      el.replaceWith(fresh);
+    }
+  }
+  // まだ表示していないもの。それまで表示していた最新より新しいものだけが新着（末尾に足す）
+  const unseen = [...next.values()].filter((m) => !state.messages.has(m.id)).sort((a, b) => a.seq - b.seq);
+  const older = unseen.filter((m) => m.seq < newestSeq);
+  if (older.length) insertOlder(older, stick);
+  for (const m of unseen) {
+    if (m.seq > newestSeq) addMessage(m, { stick });
   }
 }
 
@@ -194,6 +281,12 @@ connectLive({
   events: ['message', 'remove', 'spotlight', 'settings'],
   onInit(d) {
     applySettings(d.settings);
+    // 同じサーバー起動のあいだは差分で反映する（ポーリングでは更新がいつもこの形で届く）
+    if (state.boot !== null && d.boot === state.boot) {
+      applySnapshot(d);
+      return;
+    }
+    state.boot = d.boot;
     state.messages = new Map(d.messages.map((m) => [m.id, m]));
     state.spotlightId = d.spotlight ? d.spotlight.id : null;
     renderAll();
